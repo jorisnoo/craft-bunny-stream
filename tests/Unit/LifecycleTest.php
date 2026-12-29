@@ -23,6 +23,9 @@ use Noo\CraftBunnyStream\helpers\BunnyStreamHelper;
 use Noo\CraftBunnyStream\jobs\CreateBunnyStreamVideoJob;
 use Noo\CraftBunnyStream\jobs\DeleteBunnyStreamVideoJob;
 use Noo\CraftBunnyStream\jobs\RefreshBunnyStreamMetadataJob;
+use Symfony\Component\Process\Exception\ProcessFailedException;
+use Symfony\Component\Process\Exception\ProcessSignaledException;
+use Symfony\Component\Process\Process;
 use ToshY\BunnyNet\BunnyHttpClient;
 use ToshY\BunnyNet\Model\Api\Stream\ManageVideos\DeleteVideo;
 use ToshY\BunnyNet\Model\Client\BunnyHttpClientResponseInterface;
@@ -288,6 +291,14 @@ it('bounds worker retries and reserves longer than a binary upload', function ()
         ->and($job->canRetry(3, new RuntimeException()))->toBeFalse()
         ->and($job->canRetry(1, new \Noo\CraftBunnyStream\exceptions\MissingConfigurationException()))->toBeFalse();
 });
+
+it('lets the queue rerun a creation whose worker process was killed, up to three attempts', function (string $exception) {
+    $job = new CreateBunnyStreamVideoJob();
+    $error = new $exception($this->createStub(Process::class));
+    expect($job->canRetry(1, $error))->toBeTrue()
+        ->and($job->canRetry(2, $error))->toBeTrue()
+        ->and($job->canRetry(3, $error))->toBeFalse();
+})->with(['restarted' => ProcessSignaledException::class, 'crashed' => ProcessFailedException::class]);
 
 it('retries after a busy replacement and stops if the asset has since been deleted or linked', function (bool $deleted) {
     $mutex = $this->createMock(Mutex::class);

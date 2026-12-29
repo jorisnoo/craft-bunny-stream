@@ -10,6 +10,7 @@ use craft\queue\BaseJob;
 use Noo\CraftBunnyStream\exceptions\AssetBusyException;
 use Noo\CraftBunnyStream\exceptions\MissingConfigurationException;
 use Noo\CraftBunnyStream\helpers\BunnyStreamHelper;
+use Symfony\Component\Process\Exception\RuntimeException as ProcessRuntimeException;
 use Throwable;
 use yii\queue\RetryableJobInterface;
 
@@ -70,7 +71,9 @@ class CreateBunnyStreamVideoJob extends BaseJob implements RetryableJobInterface
 
     public function canRetry($attempt, $error): bool
     {
-        return false;
+        // execute() retries its own errors. It can't if the queue's child process
+        // was killed, so let that job run again once its reservation expires.
+        return $attempt < 3 && $error instanceof ProcessRuntimeException;
     }
 
     protected function defaultDescription(): ?string

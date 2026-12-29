@@ -68,7 +68,7 @@ Requests without the configured token are rejected before their payload is proce
 
 In production, the plugin asks Bunny Stream to fetch the video over HTTP from the asset's public URL. In `dev` environments, or when an asset has no public URL, the file is uploaded as a binary stream instead.
 
-If creation fails, the queue retries after 15 seconds and then 30 seconds. Missing configuration or a third failure marks the job as failed. If another worker is still uploading the file, a replacement waits in short intervals without using up its retries.
+If creation fails, the queue retries after 15 seconds and then 30 seconds. Missing configuration or a third failure marks the job as failed. If the worker process is killed during an upload, the job runs again after about 65 minutes, up to three attempts. If another worker is still uploading the file, a replacement waits in short intervals without using up its retries.
 
 Moving a video between volumes that both have a Bunny Stream field keeps the same video and metadata. If you move it to a volume without the field, Craft can no longer access the link. Record the video ID before moving it there so you can check for remaining uses before any manual cleanup.
 
