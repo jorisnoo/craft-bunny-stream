@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.0.0] - 2026-12-30
+
+### Breaking
+
+- The webhook secret moved from `?token=` to `?bunnyStreamToken=`, because Craft reserves `token` for its own access tokens. Change the webhook URL in your Bunny library to `https://your-site.tld/bunnystream/webhook?bunnyStreamToken=YOUR_URL_ENCODED_TOKEN` and keep the same secret. Requests to the old URL are rejected, so finished videos would not update until you change it.
+
+### Fixed
+
+- Moving a video between volumes that both have a Bunny Stream field keeps its video and metadata.
+- A failed video creation is retried after 15 and 30 seconds. If the queue worker is killed during an upload, the job runs again after about 65 minutes, up to three attempts. A replacement waits for an upload that is still running without using up its retries.
+- Asset previews and the field's table column now tell failed videos apart from videos that are still processing.
+- `bunny-stream/sync/metadata` checks all sites and handles an asset shared between sites only once.
+
+### Upgrading
+
+- Deploy this release and change the webhook URL right after it. Then run `php craft bunny-stream/sync/metadata` once to refresh videos whose webhook was missed in between.
+
 ## [Unreleased]
 
 ## [1.1.1] - 2026-11-19
