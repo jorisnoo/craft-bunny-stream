@@ -117,10 +117,16 @@ it('rejects invalid webhook requests before queueing any work', function ($body,
 ]);
 
 it('queues an authenticated webhook and only looks up matching assets in the worker', function (bool $found) {
-    $request = $this->createStub(Request::class);
-    $request->method('getIsPost')->willReturn(true);
-    $request->method('getQueryParam')->willReturn('test-token');
-    $request->method('getRawBody')->willReturn(json_encode(['VideoGuid' => $this->guid, 'Status' => 4]));
+    $request = $this->getMockBuilder(Request::class)->disableOriginalConstructor()->onlyMethods(['getMethod'])->getMock();
+    $request->method('getMethod')->willReturn('POST');
+    $request->generalConfig = new GeneralConfig();
+    $request->setQueryParams(['bunnyStreamToken' => 'test-token']);
+    $request->setRawBody(json_encode(['VideoLibraryId' => 23, 'VideoGuid' => $this->guid, 'Status' => 3]));
+    // Craft checks for an invalid access token before routing the request.
+    expect($request->getToken())->toBeNull();
+    if (method_exists($request, 'getHasInvalidToken')) {
+        expect($request->getHasInvalidToken())->toBeFalse();
+    }
     $controller = (new ReflectionClass(WebhookController::class))->newInstanceWithoutConstructor();
     $controller->request = $request;
     expect($controller->actionIndex())->toBeTrue()->and($this->jobs)->toHaveCount(1);

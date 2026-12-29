@@ -50,7 +50,7 @@ class WebhookController extends Controller
     private function requireValidToken(): void
     {
         $expectedToken = BunnyStream::getInstance()->getSettings()->bunnyStreamWebhookToken;
-        $providedToken = $this->request->getQueryParam('token');
+        $providedToken = $this->request->getQueryParam('bunnyStreamToken');
 
         if (!WebhookTokenHelper::isValid($expectedToken, $providedToken)) {
             throw new ForbiddenHttpException('Invalid Bunny Stream webhook token.');

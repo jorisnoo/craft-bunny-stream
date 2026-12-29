@@ -53,8 +53,10 @@ return [
 Generate a dedicated secret (for example, with `php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"`) and set it as `BUNNY_STREAM_WEBHOOK_TOKEN`. Then point Bunny Stream at:
 
 ```text
-https://your-site.tld/bunnystream/webhook?token=YOUR_URL_ENCODED_TOKEN
+https://your-site.tld/bunnystream/webhook?bunnyStreamToken=YOUR_URL_ENCODED_TOKEN
 ```
+
+If you already configured a webhook, change `?token=` to `?bunnyStreamToken=` in Bunny Stream and keep the same secret. Craft reserves `token` for its own access tokens by default.
 
 Requests without the configured token are rejected before their payload is processed. For a matching asset, the webhook queues a metadata refresh; Bunny API requests and optional Blitz refreshes run in the worker. Keep a Craft queue runner active.
 
