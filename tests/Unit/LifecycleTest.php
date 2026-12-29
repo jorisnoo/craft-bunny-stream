@@ -280,9 +280,38 @@ it('publishes the created GUID only if the same asset generation still exists af
 it('bounds worker retries and reserves longer than a binary upload', function () {
     $create = new CreateBunnyStreamVideoJob();
     expect($create->getTtr())->toBeGreaterThan(3600);
-    foreach ([$create, new DeleteBunnyStreamVideoJob()] as $job) {
-        expect($job->canRetry(1, new RuntimeException()))->toBeTrue()
-            ->and($job->canRetry(3, new RuntimeException()))->toBeFalse()
-            ->and($job->canRetry(1, new \Noo\CraftBunnyStream\exceptions\MissingConfigurationException()))->toBeFalse();
+    expect($create->canRetry(1, new RuntimeException()))->toBeFalse();
+    $job = new DeleteBunnyStreamVideoJob();
+    expect($job->canRetry(1, new RuntimeException()))->toBeTrue()
+        ->and($job->canRetry(3, new RuntimeException()))->toBeFalse()
+        ->and($job->canRetry(1, new \Noo\CraftBunnyStream\exceptions\MissingConfigurationException()))->toBeFalse();
+});
+
+it('retries after a busy replacement and stops if the asset has since been deleted or linked', function (bool $deleted) {
+    $mutex = $this->createMock(Mutex::class);
+    $mutex->expects($this->once())->method('acquire')->willReturn(false);
+    $this->app->method('getMutex')->willReturn($mutex);
+    $this->elements->method('getElementById')->willReturnOnConsecutiveCalls(
+        ($this->asset)(['generation' => 'replacement']), $deleted ? null : ($this->owned)()
+    );
+    (new CreateBunnyStreamVideoJob(['assetId' => 27, 'siteId' => 3]))->execute(null);
+    expect($this->jobs)->toHaveCount(1);
+    $this->jobs[0]->execute(null);
+    expect($this->jobs)->toHaveCount(1);
+})->with(['deleted' => true, 'linked' => false]);
+
+it('keeps API attempts available during a long upload but bounds lock waits', function () {
+    $mutex = $this->createStub(Mutex::class);
+    $mutex->method('acquire')->willReturn(false);
+    $this->app->method('getMutex')->willReturn($mutex);
+    $this->elements->method('getElementById')->willReturn(($this->asset)());
+    $job = new CreateBunnyStreamVideoJob(['assetId' => 27, 'attempt' => 2]);
+    foreach ([15, 45, 105] as $wait) {
+        $job->execute(null);
+        $job = array_pop($this->jobs);
+        expect([$job->busyWait, $job->attempt])->toBe([$wait, 2]);
     }
+    $job->busyWait = $job->getTtr();
+    expect(fn() => $job->execute(null))->toThrow(\Noo\CraftBunnyStream\exceptions\AssetBusyException::class)
+        ->and($this->jobs)->toBeEmpty();
 });

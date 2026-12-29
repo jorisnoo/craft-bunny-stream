@@ -68,6 +68,8 @@ Requests without the configured token are rejected before their payload is proce
 
 In production, the plugin asks Bunny Stream to fetch the video over HTTP from the asset's public URL. In `dev` environments, or when an asset has no public URL, the file is uploaded as a binary stream instead.
 
+If creation fails, the queue retries after 15 seconds and then 30 seconds. Missing configuration or a third failure marks the job as failed. If another worker is still uploading the file, a replacement waits in short intervals without using up its retries.
+
 Replacement queues removal of the previous video and creation of a new one. Deletion does not require re-saving the deleted asset; videos for restorable, file-retaining soft deletions are preserved.
 
 Only a video created by this plugin for the same asset and library can be automatically removed. Existing links from older releases remain playable and continue receiving metadata, but the plugin cannot prove who originally created them. After replacing or deleting an older asset, verify the old video's ownership and remaining uses in the library before removing it manually.

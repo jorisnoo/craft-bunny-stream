@@ -13,6 +13,7 @@ use craft\services\Elements;
 use craft\services\Fields;
 use craft\services\Plugins;
 use craft\web\Request;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
@@ -20,8 +21,11 @@ use Noo\CraftBunnyStream\BunnyStream;
 use Noo\CraftBunnyStream\console\controllers\SyncController;
 use Noo\CraftBunnyStream\controllers\WebhookController;
 use Noo\CraftBunnyStream\enums\VideoStatus;
+use Noo\CraftBunnyStream\exceptions\BunnyException;
+use Noo\CraftBunnyStream\exceptions\MissingConfigurationException;
 use Noo\CraftBunnyStream\fields\BunnyStreamField;
 use Noo\CraftBunnyStream\helpers\BunnyStreamApiHelper;
+use Noo\CraftBunnyStream\jobs\CreateBunnyStreamVideoJob;
 use Noo\CraftBunnyStream\jobs\RefreshBunnyStreamMetadataJob;
 use Noo\CraftBunnyStream\models\BunnyStreamFieldAttributes;
 use putyourlightson\blitz\Blitz;
@@ -49,6 +53,9 @@ beforeEach(function () {
         return $this->queue;
     });
     $this->queue->method('push')->willReturnCallback(function ($job) {
+        if ($this->rejectPush ?? false) {
+            return null;
+        }
         $this->jobs[] = [$job, $this->delay];
         return '1';
     });
@@ -249,3 +256,51 @@ it('syncs secondary-site videos once per asset and reports failures', function (
     'bootstrap secondary-only asset' => [false, true, false],
     'skip unlinked without bootstrap' => [false, false, false],
 ]);
+
+it('releases the original creation attempt and retries the current asset after a short delay', function (string $outcome) {
+    Craft::$app->env = 'production';
+    $this->asset->method('getUrl')->willReturn('https://example.test/video.mp4');
+    $this->attributes->videoId = null;
+    $this->http->append($outcome === 'timeout'
+        ? new ConnectException('Timeout', new GuzzleHttp\Psr7\Request('POST', 'https://example.test'))
+        : new Response(503, [], '{}'));
+    $job = new CreateBunnyStreamVideoJob(['assetId' => 17, 'siteId' => 2]);
+    if ($outcome === 'retry refused') {
+        $this->rejectPush = true;
+        expect(fn() => $job->execute($this->queue))->toThrow(BunnyException::class, 'HTTP 503')
+            ->and($this->jobs)->toBeEmpty();
+        return;
+    }
+    $job->execute($this->queue);
+    [[$retry, $delay]] = $this->jobs;
+    expect([$retry->assetId, $retry->siteId, $delay])->toBe([17, 2, 15])
+        ->and($job->canRetry(1, new RuntimeException()))->toBeFalse();
+
+    if ($outcome === 'linked elsewhere') {
+        $this->attributes->videoId = $this->guid;
+        $retry->execute($this->queue);
+        expect($this->jobs)->toHaveCount(1);
+    } elseif ($outcome === 'recovered' || $outcome === 'timeout') {
+        $this->elements->expects($this->once())->method('saveElement')->willReturn(true);
+        $this->http->append(new Response(200, [], json_encode(['statusCode' => 200, 'id' => $this->guid])),
+            new Response(200, [], json_encode(['guid' => $this->guid, 'status' => 0])));
+        $retry->execute($this->queue);
+        expect($this->attributes->videoId)->toBe($this->guid)
+            ->and($this->jobs[1][0])->toBeInstanceOf(RefreshBunnyStreamMetadataJob::class);
+    } else {
+        $this->http->append(new Response(503, [], '{}'), new Response(503, [], '{}'));
+        $retry->execute($this->queue);
+        [$last, $delay] = $this->jobs[1];
+        expect($delay)->toBe(30)
+            ->and(fn() => $last->execute($this->queue))->toThrow(BunnyException::class, 'HTTP 503')
+            ->and($this->jobs)->toHaveCount(2);
+    }
+})->with(['recovered', 'timeout', 'linked elsewhere', 'outage continues', 'retry refused']);
+
+it('fails creation immediately when the library is not configured', function () {
+    BunnyStream::getInstance()->getSettings()->bunnyStreamLibraryId = null;
+    $this->attributes->videoId = null;
+    $job = new CreateBunnyStreamVideoJob(['assetId' => 17, 'siteId' => 2]);
+    expect(fn() => $job->execute($this->queue))->toThrow(MissingConfigurationException::class)
+        ->and($this->jobs)->toBeEmpty();
+});

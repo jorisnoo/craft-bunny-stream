@@ -11,6 +11,7 @@ use craft\elements\db\AssetQuery;
 use craft\helpers\Html;
 use Noo\CraftBunnyStream\BunnyStream;
 use Noo\CraftBunnyStream\enums\VideoStatus;
+use Noo\CraftBunnyStream\exceptions\AssetBusyException;
 use Noo\CraftBunnyStream\exceptions\BunnyException;
 use Noo\CraftBunnyStream\exceptions\MissingConfigurationException;
 use Noo\CraftBunnyStream\fields\BunnyStreamField;
@@ -207,7 +208,7 @@ class BunnyStreamHelper
         $mutex = Craft::$app->getMutex();
         $key = "bunny-stream:asset:$id";
         if (!$mutex->acquire($key, 5)) {
-            throw new BunnyException("Bunny Stream asset $id is already being processed.");
+            throw new AssetBusyException("Bunny Stream asset $id is already being processed.");
         }
         try {
             return $callback();
