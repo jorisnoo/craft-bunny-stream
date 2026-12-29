@@ -32,3 +32,7 @@ test-coverage:
 
 # Run all checks
 check: lint-check analyse test
+
+# Run the checks GitHub runs, with the installed dependencies
+verify:
+    bash scripts/with-test-mysql.sh composer --no-interaction check
