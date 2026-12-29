@@ -9,6 +9,7 @@ use craft\db\Table;
 use craft\elements\Asset;
 use craft\elements\db\AssetQuery;
 use craft\helpers\Html;
+use craft\helpers\Json;
 use Noo\CraftBunnyStream\BunnyStream;
 use Noo\CraftBunnyStream\enums\VideoStatus;
 use Noo\CraftBunnyStream\exceptions\AssetBusyException;
@@ -254,6 +255,34 @@ class BunnyStreamHelper
             self::setBunnyStreamFieldAttributes($caller, $attributes);
             return true;
         });
+    }
+
+    public static function carryMovedLink(Asset $asset, string $sourceUid): void
+    {
+        $field = self::getBunnyStreamFieldForAsset($asset);
+        if (!$field?->layoutElement || $field->layoutElement->uid === $sourceUid) {
+            return;
+        }
+
+        // Still inside the move transaction. Use the latest persisted link,
+        // including any replacement generation. The editor's copy can be stale.
+        $content = Craft::$app->getDb()->createCommand(
+            'SELECT [[content]] FROM ' . Table::ELEMENTS_SITES . ' WHERE [[id]] = :id FOR UPDATE',
+            [':id' => $asset->siteSettingsId]
+        )->queryScalar();
+        $stored = $content ? Json::decode($content) : [];
+        $attributes = $field->normalizeValue($stored[$sourceUid] ?? null, $asset);
+        $asset->setFieldValue($field->handle, $attributes);
+        if (!$attributes->videoId && !$attributes->generation) {
+            return;
+        }
+
+        // Save a fresh destination element so unrelated fields from the source
+        // layout are never propagated into the new volume.
+        $current = self::loadAsset($asset);
+        if (!$current || !self::saveBunnyStreamAttributesToAsset($current, $attributes->toArray())) {
+            throw new BunnyException("Unable to move Bunny Stream attributes for asset $asset->id.");
+        }
     }
 
     public static function saveBunnyStreamAttributesToAsset(Asset $asset, ?array $attributes): bool

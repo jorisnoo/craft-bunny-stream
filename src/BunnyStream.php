@@ -95,27 +95,43 @@ class BunnyStream extends Plugin
             }
         );
 
+        $moving = new WeakMap();
         $replaced = new WeakMap();
         $deleted = new WeakMap();
 
-        // A new physical asset must not inherit the original asset's remote link.
-        Event::on(Asset::class, Element::EVENT_BEFORE_SAVE, static function(ModelEvent $event) {
+        Event::on(Asset::class, Element::EVENT_BEFORE_SAVE, static function(ModelEvent $event) use ($moving) {
             /** @var Asset $asset */
             $asset = $event->sender;
+            unset($moving[$asset]);
+
+            // A new physical asset must not inherit the original asset's remote link.
             if ($asset->duplicateOf && !$asset->getIsDerivative() && $asset->id !== $asset->duplicateOf->id) {
                 $field = BunnyStreamHelper::getBunnyStreamFieldForAsset($asset);
                 if ($field) {
                     $asset->setFieldValue($field->handle, null);
                 }
+                return;
+            }
+
+            // Craft switches volumes in Asset::afterSave(), after writing content
+            // with the source layout. Keep its field UID even if the file is renamed.
+            if ($asset->id && $asset->newLocation && !$asset->propagating && !$asset->getIsDerivative()) {
+                $moving[$asset] = BunnyStreamHelper::getBunnyStreamFieldForAsset($asset)?->layoutElement?->uid;
             }
         });
 
         Event::on(
             Asset::class,
             Element::EVENT_AFTER_PROPAGATE,
-            static function(ModelEvent $event) use ($replaced) {
+            static function(ModelEvent $event) use ($moving, $replaced) {
                 /** @var Asset $asset */
                 $asset = $event->sender;
+
+                if (isset($moving[$asset])) {
+                    $sourceUid = $moving[$asset];
+                    unset($moving[$asset]);
+                    BunnyStreamHelper::carryMovedLink($asset, $sourceUid);
+                }
 
                 if (isset($replaced[$asset]) && $asset->getScenario() === Asset::SCENARIO_REPLACE) {
                     foreach ($replaced[$asset] as $job) {

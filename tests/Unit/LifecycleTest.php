@@ -9,6 +9,7 @@ use craft\elements\Asset;
 use craft\elements\db\AssetQuery;
 use craft\events\ModelEvent;
 use craft\events\ReplaceAssetEvent;
+use craft\fieldlayoutelements\CustomField;
 use craft\models\FieldLayout;
 use craft\queue\Queue;
 use craft\services\Assets;
@@ -50,7 +51,8 @@ beforeEach(function () {
     $this->db = $this->getMockBuilder(Connection::class)->onlyMethods(['getTransaction', 'transaction', 'createCommand'])->disableOriginalConstructor()->getMock();
     $this->db->method('getTransaction')->willReturnCallback(fn() => $this->active ? $transaction : null);
     $this->db->method('transaction')->willReturnCallback(fn($save) => $save($this->db));
-    $this->db->method('createCommand')->willReturn($this->createStub(Command::class));
+    $this->command = $this->createStub(Command::class);
+    $this->db->method('createCommand')->willReturn($this->command);
     $this->app->method('getDb')->willReturn($this->db);
     $this->jobs = [];
     $queue = $this->getMockBuilder(Queue::class)->onlyMethods(['push'])->disableOriginalConstructor()->getMock();
@@ -62,7 +64,7 @@ beforeEach(function () {
 
     $this->field = new BunnyStreamField(['handle' => 'volumeStream']);
     $this->layout = $this->createStub(FieldLayout::class);
-    $this->layout->method('getCustomFields')->willReturn([$this->field]);
+    $this->layout->method('getCustomFields')->willReturnCallback(fn() => [$this->field]);
     $this->layout->method('getFieldByHandle')->willReturn($this->field);
     $fields = $this->createStub(Fields::class);
     $fields->method('getLayoutsByType')->willReturn([$this->layout]);
@@ -315,3 +317,108 @@ it('keeps API attempts available during a long upload but bounds lock waits', fu
     expect(fn() => $job->execute(null))->toThrow(\Noo\CraftBunnyStream\exceptions\AssetBusyException::class)
         ->and($this->jobs)->toBeEmpty();
 });
+
+it('persists the current link under the destination slot before deciding whether to upload', function (string $handle, string $state) {
+    $source = '4894f062-3cde-452e-b4b8-4cd4736d3fe4';
+    $destination = '158daa9f-f94f-4eef-8348-97fa73191472';
+    $this->field->layoutElement = $this->createStub(CustomField::class);
+    $this->field->layoutElement->uid = $source;
+    $proof = DeleteBunnyStreamVideoJob::forCreatedVideo(($this->asset)(), $this->guid)->ownershipProof;
+    $link = [
+        'videoId' => $state === 'replaced' ? null : $this->guid,
+        'metaData' => $state === 'replaced' ? null : ['status' => 4, 'thumbnailFileName' => 'frame.jpg'],
+        'ownershipProof' => $state === 'owned' ? $proof : null,
+        'generation' => $state === 'legacy' ? null : 'current-file',
+    ];
+    $stored = $this->field->serializeValue($this->field->normalizeValue($link, null), null);
+    $this->command->method('queryScalar')->willReturn(json_encode([$source => $stored]));
+
+    // The editor loaded this asset before the last replacement or metadata save.
+    $asset = ($this->asset)(['videoId' => 'babf2321-5d62-41ea-9bac-6fcd7cede149']);
+    $asset->siteSettingsId = 11;
+    $asset->newLocation = '{folder:2}moved.mp4';
+    Event::trigger($asset, Element::EVENT_BEFORE_SAVE, new ModelEvent());
+
+    $this->field = new BunnyStreamField(['handle' => $handle]);
+    $this->field->layoutElement = $this->createStub(CustomField::class);
+    $this->field->layoutElement->uid = $destination;
+    $asset->newLocation = null;
+    $current = ($this->asset)();
+    $current->expects($this->once())->method('setFieldValue')->with($handle, $link);
+    $this->elements->expects($this->once())->method('getElementById')->with(27, Asset::class, 3)->willReturn($current);
+    $content = [];
+    $this->elements->expects($this->once())->method('saveElement')->willReturnCallback(function ($saving) use (&$content) {
+        expect($saving->resaving)->toBeTrue();
+        $field = BunnyStreamHelper::getBunnyStreamFieldForAsset($saving);
+        $content[$field->layoutElement->uid] = $field->serializeValue($saving->getFieldValue($field->handle), $saving);
+        Event::trigger($saving, Element::EVENT_AFTER_PROPAGATE, new ModelEvent());
+        return true;
+    });
+    Event::trigger($asset, Element::EVENT_AFTER_PROPAGATE, new ModelEvent());
+    expect($content)->toBe([$destination => $stored])
+        ->and(BunnyStreamHelper::getBunnyStreamFieldAttributes($asset)->toArray())->toBe($link)
+        ->and($this->jobs)->toBeEmpty();
+
+    $reloaded = ($this->asset)($content[$destination]);
+    if ($state !== 'replaced') {
+        Event::trigger($reloaded, Element::EVENT_AFTER_PROPAGATE, new ModelEvent());
+        expect(BunnyStreamHelper::getRelativeThumbnailUrl($reloaded))->toBe("/$this->guid/frame.jpg")
+            ->and(BunnyStreamHelper::getEmbedUrl($reloaded))->toContain($this->guid);
+        $this->rows = [$reloaded];
+        $reloaded->hardDelete = true;
+        Event::trigger($reloaded, Element::EVENT_BEFORE_DELETE);
+        Event::trigger($reloaded, Element::EVENT_AFTER_DELETE);
+    }
+    ($this->finish)(true);
+    if ($state === 'owned') {
+        expect($this->jobs)->toHaveCount(1)
+            ->and($this->jobs[0])->toBeInstanceOf(DeleteBunnyStreamVideoJob::class)
+            ->and($this->jobs[0]->ownershipProof)->toBe($proof);
+    } elseif ($state === 'replaced') {
+        expect($this->jobs)->toHaveCount(1)->and($this->jobs[0])->toBeInstanceOf(CreateBunnyStreamVideoJob::class);
+    } else {
+        expect($this->jobs)->toBeEmpty();
+    }
+})->with([
+    'same handle, different slots' => ['volumeStream', 'owned'],
+    'destination handle override' => ['movedStream', 'owned'],
+    'legacy link without deletion rights' => ['movedStream', 'legacy'],
+    'replacement awaiting upload' => ['volumeStream', 'replaced'],
+]);
+
+it('does not rewrite links during a rename in the same volume', function () {
+    $this->field->layoutElement = $this->createStub(CustomField::class);
+    $this->field->layoutElement->uid = '4894f062-3cde-452e-b4b8-4cd4736d3fe4';
+    $asset = ($this->owned)();
+    $asset->newLocation = '{folder:1}renamed.mp4';
+    $this->elements->expects($this->never())->method('saveElement');
+    Event::trigger($asset, Element::EVENT_BEFORE_SAVE, new ModelEvent());
+    Event::trigger($asset, Element::EVENT_AFTER_PROPAGATE, new ModelEvent());
+    ($this->finish)(true);
+    expect($this->jobs)->toBeEmpty()->and(BunnyStreamHelper::getBunnyStreamVideoId($asset))->toBe($this->guid);
+});
+
+it('does not transfer a link to a duplicate or a volume without the field', function (bool $duplicate) {
+    $this->field->layoutElement = $this->createStub(CustomField::class);
+    $this->field->layoutElement->uid = '4894f062-3cde-452e-b4b8-4cd4736d3fe4';
+    $asset = ($this->owned)();
+    if ($duplicate) {
+        $asset->duplicateOf = ($this->owned)();
+        $asset->id = 28;
+    }
+    $asset->newLocation = '{folder:2}video.mp4';
+    $this->elements->expects($this->never())->method('saveElement');
+    Event::trigger($asset, Element::EVENT_BEFORE_SAVE, new ModelEvent());
+    if (!$duplicate) {
+        $this->field = null;
+    }
+    Event::trigger($asset, Element::EVENT_AFTER_PROPAGATE, new ModelEvent());
+    ($this->finish)(true);
+    expect(BunnyStreamHelper::getBunnyStreamVideoId($asset))->toBeNull();
+    if ($duplicate) {
+        expect($this->jobs)->toHaveCount(1)->and($this->jobs[0])->toBeInstanceOf(CreateBunnyStreamVideoJob::class)
+            ->and($this->jobs[0]->assetId)->toBe(28);
+    } else {
+        expect($this->jobs)->toBeEmpty();
+    }
+})->with(['duplicate' => true, 'no destination field' => false]);

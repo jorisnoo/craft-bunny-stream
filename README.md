@@ -70,6 +70,8 @@ In production, the plugin asks Bunny Stream to fetch the video over HTTP from th
 
 If creation fails, the queue retries after 15 seconds and then 30 seconds. Missing configuration or a third failure marks the job as failed. If another worker is still uploading the file, a replacement waits in short intervals without using up its retries.
 
+Moving a video between volumes that both have a Bunny Stream field keeps the same video and metadata. If you move it to a volume without the field, Craft can no longer access the link. Record the video ID before moving it there so you can check for remaining uses before any manual cleanup.
+
 Replacement queues removal of the previous video and creation of a new one. Deletion does not require re-saving the deleted asset; videos for restorable, file-retaining soft deletions are preserved.
 
 Only a video created by this plugin for the same asset and library can be automatically removed. Existing links from older releases remain playable and continue receiving metadata, but the plugin cannot prove who originally created them. After replacing or deleting an older asset, verify the old video's ownership and remaining uses in the library before removing it manually.
