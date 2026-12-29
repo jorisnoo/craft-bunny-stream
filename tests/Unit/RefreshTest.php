@@ -13,6 +13,7 @@ use craft\services\Elements;
 use craft\services\Fields;
 use craft\services\Plugins;
 use craft\web\Request;
+use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
@@ -20,8 +21,11 @@ use Noo\CraftBunnyStream\BunnyStream;
 use Noo\CraftBunnyStream\console\controllers\SyncController;
 use Noo\CraftBunnyStream\controllers\WebhookController;
 use Noo\CraftBunnyStream\enums\VideoStatus;
+use Noo\CraftBunnyStream\exceptions\BunnyException;
+use Noo\CraftBunnyStream\exceptions\MissingConfigurationException;
 use Noo\CraftBunnyStream\fields\BunnyStreamField;
 use Noo\CraftBunnyStream\helpers\BunnyStreamApiHelper;
+use Noo\CraftBunnyStream\jobs\CreateBunnyStreamVideoJob;
 use Noo\CraftBunnyStream\jobs\RefreshBunnyStreamMetadataJob;
 use Noo\CraftBunnyStream\models\BunnyStreamFieldAttributes;
 use putyourlightson\blitz\Blitz;
@@ -49,6 +53,9 @@ beforeEach(function () {
         return $this->queue;
     });
     $this->queue->method('push')->willReturnCallback(function ($job) {
+        if ($this->rejectPush ?? false) {
+            return null;
+        }
         $this->jobs[] = [$job, $this->delay];
         return '1';
     });
@@ -61,7 +68,7 @@ beforeEach(function () {
     $this->http = new MockHandler();
     $config = $this->createStub(Config::class);
     $config->method('getConfigFromFile')->willReturn(['handler' => HandlerStack::create($this->http)]);
-    $config->method('getGeneral')->willReturn(new GeneralConfig());
+    $config->method('getGeneral')->willReturn(new GeneralConfig(['securityKey' => 'local-test-key']));
     Craft::$app->method('getVersion')->willReturn('5.0.0');
     Craft::$app->method('getConfig')->willReturn($config);
     $this->clientProperty = new ReflectionProperty(BunnyStreamApiHelper::class, 'client');
@@ -76,6 +83,7 @@ beforeEach(function () {
     $this->attributes = new BunnyStreamFieldAttributes(['videoId' => $this->guid, 'metaData' => ['status' => 2]]);
     $this->asset = $this->createStub(Asset::class);
     $this->asset->id = 17;
+    $this->asset->uid = 'c024a1cc-44ce-4a30-823a-cb7c34273bc6';
     $this->asset->siteId = 2;
     $this->asset->kind = Asset::KIND_VIDEO;
     $this->asset->method('getFieldLayout')->willReturn($this->layout);
@@ -117,10 +125,16 @@ it('rejects invalid webhook requests before queueing any work', function ($body,
 ]);
 
 it('queues an authenticated webhook and only looks up matching assets in the worker', function (bool $found) {
-    $request = $this->createStub(Request::class);
-    $request->method('getIsPost')->willReturn(true);
-    $request->method('getQueryParam')->willReturn('test-token');
-    $request->method('getRawBody')->willReturn(json_encode(['VideoGuid' => $this->guid, 'Status' => 4]));
+    $request = $this->getMockBuilder(Request::class)->disableOriginalConstructor()->onlyMethods(['getMethod'])->getMock();
+    $request->method('getMethod')->willReturn('POST');
+    $request->generalConfig = new GeneralConfig();
+    $request->setQueryParams(['bunnyStreamToken' => 'test-token']);
+    $request->setRawBody(json_encode(['VideoLibraryId' => 23, 'VideoGuid' => $this->guid, 'Status' => 3]));
+    // Craft checks for an invalid access token before routing the request.
+    expect($request->getToken())->toBeNull();
+    if (method_exists($request, 'getHasInvalidToken')) {
+        expect($request->getHasInvalidToken())->toBeFalse();
+    }
     $controller = (new ReflectionClass(WebhookController::class))->newInstanceWithoutConstructor();
     $controller->request = $request;
     expect($controller->actionIndex())->toBeTrue()->and($this->jobs)->toHaveCount(1);
@@ -197,17 +211,23 @@ it('does not poll a replacement for an obsolete job', function () {
     expect($this->http->getLastRequest())->toBeNull()->and($this->jobs)->toBeEmpty();
 });
 
-it('returns a failing console exit code on a Bunny error and reports successful syncs', function (bool $failed, bool $bootstrap) {
-    if ($bootstrap) {
+it('syncs secondary-site videos once per asset and reports failures', function (bool $failed, bool $bootstrap, bool $linked) {
+    if (!$linked) {
         $this->attributes->videoId = null;
         Craft::$app->env = 'production';
         $this->asset->method('getUrl')->willReturn('https://example.test/video.mp4');
     }
     $query = $this->createMock(AssetQuery::class);
     $query->expects($this->once())->method('kind')->with(Asset::KIND_VIDEO)->willReturnSelf();
+    $query->expects($this->once())->method('site')->with('*')->willReturnSelf();
+    $query->expects($this->once())->method('unique')->willReturnSelf();
     $query->method('each')->willReturn([$this->asset]);
     $this->elements->method('createElementQuery')->willReturn($query);
-    $this->elements->expects($failed ? $this->never() : $this->once())->method('saveElement')->willReturn(true);
+    $skipped = !$linked && !$bootstrap;
+    $this->elements->expects($failed || $skipped ? $this->never() : $this->once())->method('saveElement')->willReturn(true);
+    if ($bootstrap && !$failed) {
+        $this->http->append(new Response(200, [], json_encode(['statusCode' => 200, 'id' => $this->guid])));
+    }
     $this->http->append(new Response($failed ? 503 : 200, [], json_encode(['guid' => $this->guid, 'status' => 3])));
     $controller = $this->getMockBuilder(SyncController::class)->disableOriginalConstructor()->onlyMethods(['stdout', 'stderr'])->getMock();
     $controller->bootstrap = $bootstrap;
@@ -216,11 +236,71 @@ it('returns a failing console exit code on a Bunny error and reports successful 
     $controller->method('stdout')->willReturnCallback(function ($line) use (&$output) {
         $output .= $line;
     });
+    $summary = match (true) {
+        $failed => 'Synced: 0, Created: 0, Skipped: 0, Failed: 1',
+        $skipped => 'Synced: 0, Created: 0, Skipped: 1, Failed: 0',
+        $bootstrap => 'Synced: 0, Created: 1, Skipped: 0, Failed: 0',
+        default => 'Synced: 1, Created: 0, Skipped: 0, Failed: 0',
+    };
     expect($controller->actionMetadata())->toBe($failed ? ExitCode::UNSPECIFIED_ERROR : ExitCode::OK)
-        ->and($this->http->getLastRequest()?->getMethod())->toBe($bootstrap ? 'POST' : 'GET')
-        ->and($output)->toContain($failed ? 'Synced: 0, Created: 0, Skipped: 0, Failed: 1' : 'Synced: 1, Created: 0, Skipped: 0, Failed: 0');
+        ->and($this->http->getLastRequest()?->getMethod())->toBe($skipped ? null : ($failed && $bootstrap ? 'POST' : 'GET'))
+        ->and($output)->toContain($summary)
+        ->and($this->http->count())->toBe($skipped ? 1 : 0);
+    if ($bootstrap && !$failed) {
+        expect($this->jobs[0][0]->siteId)->toBe(2);
+    }
 })->with([
-    'metadata error' => [true, false],
-    'bootstrap error' => [true, true],
-    'successful sync' => [false, false],
+    'metadata error' => [true, false, true],
+    'bootstrap error' => [true, true, false],
+    'successful sync' => [false, false, true],
+    'bootstrap secondary-only asset' => [false, true, false],
+    'skip unlinked without bootstrap' => [false, false, false],
 ]);
+
+it('releases the original creation attempt and retries the current asset after a short delay', function (string $outcome) {
+    Craft::$app->env = 'production';
+    $this->asset->method('getUrl')->willReturn('https://example.test/video.mp4');
+    $this->attributes->videoId = null;
+    $this->http->append($outcome === 'timeout'
+        ? new ConnectException('Timeout', new GuzzleHttp\Psr7\Request('POST', 'https://example.test'))
+        : new Response(503, [], '{}'));
+    $job = new CreateBunnyStreamVideoJob(['assetId' => 17, 'siteId' => 2]);
+    if ($outcome === 'retry refused') {
+        $this->rejectPush = true;
+        expect(fn() => $job->execute($this->queue))->toThrow(BunnyException::class, 'HTTP 503')
+            ->and($this->jobs)->toBeEmpty();
+        return;
+    }
+    $job->execute($this->queue);
+    [[$retry, $delay]] = $this->jobs;
+    expect([$retry->assetId, $retry->siteId, $delay])->toBe([17, 2, 15])
+        ->and($job->canRetry(1, new RuntimeException()))->toBeFalse();
+
+    if ($outcome === 'linked elsewhere') {
+        $this->attributes->videoId = $this->guid;
+        $retry->execute($this->queue);
+        expect($this->jobs)->toHaveCount(1);
+    } elseif ($outcome === 'recovered' || $outcome === 'timeout') {
+        $this->elements->expects($this->once())->method('saveElement')->willReturn(true);
+        $this->http->append(new Response(200, [], json_encode(['statusCode' => 200, 'id' => $this->guid])),
+            new Response(200, [], json_encode(['guid' => $this->guid, 'status' => 0])));
+        $retry->execute($this->queue);
+        expect($this->attributes->videoId)->toBe($this->guid)
+            ->and($this->jobs[1][0])->toBeInstanceOf(RefreshBunnyStreamMetadataJob::class);
+    } else {
+        $this->http->append(new Response(503, [], '{}'), new Response(503, [], '{}'));
+        $retry->execute($this->queue);
+        [$last, $delay] = $this->jobs[1];
+        expect($delay)->toBe(30)
+            ->and(fn() => $last->execute($this->queue))->toThrow(BunnyException::class, 'HTTP 503')
+            ->and($this->jobs)->toHaveCount(2);
+    }
+})->with(['recovered', 'timeout', 'linked elsewhere', 'outage continues', 'retry refused']);
+
+it('fails creation immediately when the library is not configured', function () {
+    BunnyStream::getInstance()->getSettings()->bunnyStreamLibraryId = null;
+    $this->attributes->videoId = null;
+    $job = new CreateBunnyStreamVideoJob(['assetId' => 17, 'siteId' => 2]);
+    expect(fn() => $job->execute($this->queue))->toThrow(MissingConfigurationException::class)
+        ->and($this->jobs)->toBeEmpty();
+});

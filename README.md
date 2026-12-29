@@ -53,8 +53,10 @@ return [
 Generate a dedicated secret (for example, with `php -r "echo bin2hex(random_bytes(32)), PHP_EOL;"`) and set it as `BUNNY_STREAM_WEBHOOK_TOKEN`. Then point Bunny Stream at:
 
 ```text
-https://your-site.tld/bunnystream/webhook?token=YOUR_URL_ENCODED_TOKEN
+https://your-site.tld/bunnystream/webhook?bunnyStreamToken=YOUR_URL_ENCODED_TOKEN
 ```
+
+If you already configured a webhook, change `?token=` to `?bunnyStreamToken=` in Bunny Stream and keep the same secret. Craft reserves `token` for its own access tokens by default.
 
 Requests without the configured token are rejected before their payload is processed. For a matching asset, the webhook queues a metadata refresh; Bunny API requests and optional Blitz refreshes run in the worker. Keep a Craft queue runner active.
 
@@ -65,6 +67,10 @@ Requests without the configured token are rejected before their payload is proce
 3. A queue job polls with exponential backoff until the video reaches `Finished`, `Error`, or `UploadFailed`. After 20 fast polls, it continues hourly for up to another day. Configure the authenticated webhook as well so late status updates aren't missed; `sync/metadata` can reconcile an asset after polling ends.
 
 In production, the plugin asks Bunny Stream to fetch the video over HTTP from the asset's public URL. In `dev` environments, or when an asset has no public URL, the file is uploaded as a binary stream instead.
+
+If creation fails, the queue retries after 15 seconds and then 30 seconds. Missing configuration or a third failure marks the job as failed. If the worker process is killed during an upload, the job runs again after about 65 minutes, up to three attempts. If another worker is still uploading the file, a replacement waits in short intervals without using up its retries.
+
+Moving a video between volumes that both have a Bunny Stream field keeps the same video and metadata. If you move it to a volume without the field, Craft can no longer access the link. Record the video ID before moving it there so you can check for remaining uses before any manual cleanup.
 
 Replacement queues removal of the previous video and creation of a new one. Deletion does not require re-saving the deleted asset; videos for restorable, file-retaining soft deletions are preserved.
 
@@ -78,8 +84,11 @@ A behavior is attached to all `craft\elements\Asset` elements:
 
 ```twig
 {% if asset.isBunnyStreamVideo %}
+    {% set status = asset.getBunnyStreamStatus() %}
     {% if asset.isBunnyStreamVideoReady %}
         {{ asset.getBunnyStreamEmbed({ autoplay: 'true' })|raw }}
+    {% elseif status and status.isTerminal() %}
+        <p>Video unavailable.</p>
     {% else %}
         <p>Video is still processing.</p>
     {% endif %}
@@ -123,7 +132,7 @@ For video assets that have a Bunny Stream video, the plugin:
 - Renders the Bunny Stream player as the asset preview.
 - Adds an embedded player to the asset editor sidebar.
 - Replaces the asset thumbnail with the Bunny Stream thumbnail.
-- Shows a status icon in the field's table column (`👍` ready, `⏳` processing, `❌` no video).
+- Shows a status icon in the field's table column (`👍` ready, `⏳` processing, `⚠️` failed, `❌` no video).
 
 The asset's native `focalPoint` is reset whenever the underlying video is replaced, since the new video's framing may differ.
 
@@ -137,7 +146,7 @@ php craft bunny-stream/sync/metadata
 php craft bunny-stream/sync/metadata --bootstrap
 ```
 
-The command exits nonzero if any asset fails. After upgrading a legacy installation, run Craft's migrations to convert the old field keys, then run `php craft bunny-stream/sync/metadata` to refresh existing linked videos. Only use `--bootstrap` if unlinked videos should be uploaded too.
+Each command checks all sites and counts a shared asset only once. The command exits nonzero if any asset fails. After upgrading a legacy installation, run Craft's migrations to convert the old field keys, then run `php craft bunny-stream/sync/metadata` to refresh existing linked videos. Only use `--bootstrap` if unlinked videos should be uploaded too.
 
 ## Logging
 

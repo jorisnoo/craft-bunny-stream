@@ -39,7 +39,7 @@ class SyncController extends Controller
 
         /** @var AssetQuery $query */
         $query = Craft::$app->getElements()->createElementQuery(Asset::class);
-        foreach ($query->kind(Asset::KIND_VIDEO)->each() as $asset) {
+        foreach ($query->kind(Asset::KIND_VIDEO)->site('*')->unique()->each() as $asset) {
             $videoId = BunnyStreamHelper::getBunnyStreamVideoId($asset);
 
             if (!$videoId) {
