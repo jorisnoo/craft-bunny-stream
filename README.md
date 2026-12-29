@@ -142,7 +142,7 @@ php craft bunny-stream/sync/metadata
 php craft bunny-stream/sync/metadata --bootstrap
 ```
 
-The command exits nonzero if any asset fails. After upgrading a legacy installation, run Craft's migrations to convert the old field keys, then run `php craft bunny-stream/sync/metadata` to refresh existing linked videos. Only use `--bootstrap` if unlinked videos should be uploaded too.
+Each command checks all sites and counts a shared asset only once. The command exits nonzero if any asset fails. After upgrading a legacy installation, run Craft's migrations to convert the old field keys, then run `php craft bunny-stream/sync/metadata` to refresh existing linked videos. Only use `--bootstrap` if unlinked videos should be uploaded too.
 
 ## Logging
 

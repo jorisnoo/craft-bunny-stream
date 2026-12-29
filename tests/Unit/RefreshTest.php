@@ -61,7 +61,7 @@ beforeEach(function () {
     $this->http = new MockHandler();
     $config = $this->createStub(Config::class);
     $config->method('getConfigFromFile')->willReturn(['handler' => HandlerStack::create($this->http)]);
-    $config->method('getGeneral')->willReturn(new GeneralConfig());
+    $config->method('getGeneral')->willReturn(new GeneralConfig(['securityKey' => 'local-test-key']));
     Craft::$app->method('getVersion')->willReturn('5.0.0');
     Craft::$app->method('getConfig')->willReturn($config);
     $this->clientProperty = new ReflectionProperty(BunnyStreamApiHelper::class, 'client');
@@ -76,6 +76,7 @@ beforeEach(function () {
     $this->attributes = new BunnyStreamFieldAttributes(['videoId' => $this->guid, 'metaData' => ['status' => 2]]);
     $this->asset = $this->createStub(Asset::class);
     $this->asset->id = 17;
+    $this->asset->uid = 'c024a1cc-44ce-4a30-823a-cb7c34273bc6';
     $this->asset->siteId = 2;
     $this->asset->kind = Asset::KIND_VIDEO;
     $this->asset->method('getFieldLayout')->willReturn($this->layout);
@@ -203,17 +204,23 @@ it('does not poll a replacement for an obsolete job', function () {
     expect($this->http->getLastRequest())->toBeNull()->and($this->jobs)->toBeEmpty();
 });
 
-it('returns a failing console exit code on a Bunny error and reports successful syncs', function (bool $failed, bool $bootstrap) {
-    if ($bootstrap) {
+it('syncs secondary-site videos once per asset and reports failures', function (bool $failed, bool $bootstrap, bool $linked) {
+    if (!$linked) {
         $this->attributes->videoId = null;
         Craft::$app->env = 'production';
         $this->asset->method('getUrl')->willReturn('https://example.test/video.mp4');
     }
     $query = $this->createMock(AssetQuery::class);
     $query->expects($this->once())->method('kind')->with(Asset::KIND_VIDEO)->willReturnSelf();
+    $query->expects($this->once())->method('site')->with('*')->willReturnSelf();
+    $query->expects($this->once())->method('unique')->willReturnSelf();
     $query->method('each')->willReturn([$this->asset]);
     $this->elements->method('createElementQuery')->willReturn($query);
-    $this->elements->expects($failed ? $this->never() : $this->once())->method('saveElement')->willReturn(true);
+    $skipped = !$linked && !$bootstrap;
+    $this->elements->expects($failed || $skipped ? $this->never() : $this->once())->method('saveElement')->willReturn(true);
+    if ($bootstrap && !$failed) {
+        $this->http->append(new Response(200, [], json_encode(['statusCode' => 200, 'id' => $this->guid])));
+    }
     $this->http->append(new Response($failed ? 503 : 200, [], json_encode(['guid' => $this->guid, 'status' => 3])));
     $controller = $this->getMockBuilder(SyncController::class)->disableOriginalConstructor()->onlyMethods(['stdout', 'stderr'])->getMock();
     $controller->bootstrap = $bootstrap;
@@ -222,11 +229,23 @@ it('returns a failing console exit code on a Bunny error and reports successful 
     $controller->method('stdout')->willReturnCallback(function ($line) use (&$output) {
         $output .= $line;
     });
+    $summary = match (true) {
+        $failed => 'Synced: 0, Created: 0, Skipped: 0, Failed: 1',
+        $skipped => 'Synced: 0, Created: 0, Skipped: 1, Failed: 0',
+        $bootstrap => 'Synced: 0, Created: 1, Skipped: 0, Failed: 0',
+        default => 'Synced: 1, Created: 0, Skipped: 0, Failed: 0',
+    };
     expect($controller->actionMetadata())->toBe($failed ? ExitCode::UNSPECIFIED_ERROR : ExitCode::OK)
-        ->and($this->http->getLastRequest()?->getMethod())->toBe($bootstrap ? 'POST' : 'GET')
-        ->and($output)->toContain($failed ? 'Synced: 0, Created: 0, Skipped: 0, Failed: 1' : 'Synced: 1, Created: 0, Skipped: 0, Failed: 0');
+        ->and($this->http->getLastRequest()?->getMethod())->toBe($skipped ? null : ($failed && $bootstrap ? 'POST' : 'GET'))
+        ->and($output)->toContain($summary)
+        ->and($this->http->count())->toBe($skipped ? 1 : 0);
+    if ($bootstrap && !$failed) {
+        expect($this->jobs[0][0]->siteId)->toBe(2);
+    }
 })->with([
-    'metadata error' => [true, false],
-    'bootstrap error' => [true, true],
-    'successful sync' => [false, false],
+    'metadata error' => [true, false, true],
+    'bootstrap error' => [true, true, false],
+    'successful sync' => [false, false, true],
+    'bootstrap secondary-only asset' => [false, true, false],
+    'skip unlinked without bootstrap' => [false, false, false],
 ]);
