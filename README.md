@@ -78,8 +78,11 @@ A behavior is attached to all `craft\elements\Asset` elements:
 
 ```twig
 {% if asset.isBunnyStreamVideo %}
+    {% set status = asset.getBunnyStreamStatus() %}
     {% if asset.isBunnyStreamVideoReady %}
         {{ asset.getBunnyStreamEmbed({ autoplay: 'true' })|raw }}
+    {% elseif status and status.isTerminal() %}
+        <p>Video unavailable.</p>
     {% else %}
         <p>Video is still processing.</p>
     {% endif %}
@@ -123,7 +126,7 @@ For video assets that have a Bunny Stream video, the plugin:
 - Renders the Bunny Stream player as the asset preview.
 - Adds an embedded player to the asset editor sidebar.
 - Replaces the asset thumbnail with the Bunny Stream thumbnail.
-- Shows a status icon in the field's table column (`👍` ready, `⏳` processing, `❌` no video).
+- Shows a status icon in the field's table column (`👍` ready, `⏳` processing, `⚠️` failed, `❌` no video).
 
 The asset's native `focalPoint` is reset whenever the underlying video is replaced, since the new video's framing may differ.
 

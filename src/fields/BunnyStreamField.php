@@ -39,6 +39,9 @@ class BunnyStreamField extends Field implements PreviewableFieldInterface
             if ($status === VideoStatus::Finished) {
                 $label = Craft::t('bunny-stream', 'Bunny Stream video is ready to play!');
                 $content = '👍';
+            } elseif ($status?->isTerminal()) {
+                $label = Craft::t('bunny-stream', 'Bunny Stream video failed. Replace the file to try again.');
+                $content = '⚠️';
             } else {
                 $label = Craft::t('bunny-stream', 'Bunny Stream video is being processed. Stay tuned!');
                 $content = '⏳';

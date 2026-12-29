@@ -133,17 +133,19 @@ it('does not accept request data without an attached field value', function () {
     }
 });
 
-it('renders status through the Craft 5 preview method', function (?VideoStatus $status, string $label) {
+it('renders status through the Craft 5 preview method', function (?VideoStatus $status, string $icon, string $label) {
     $value = $this->field->normalizeValue($status ? [
         'videoId' => $this->guid,
         'metaData' => ['status' => $status->value],
     ] : null, null);
     $html = $this->field->getPreviewHtml($value, $this->createStub(ElementInterface::class));
-    expect($html)->toContain('role="img"', 'aria-label="' . $label . '"');
+    expect($html)->toContain('role="img"', 'aria-label="' . $label . '"', 'title="' . $label . '"', ">$icon</span>");
 })->with([
-    [null, 'Video does not have a Bunny Stream asset'],
-    [VideoStatus::Processing, 'Bunny Stream video is being processed. Stay tuned!'],
-    [VideoStatus::Finished, 'Bunny Stream video is ready to play!'],
+    [null, '❌', 'Video does not have a Bunny Stream asset'],
+    [VideoStatus::Processing, '⏳', 'Bunny Stream video is being processed. Stay tuned!'],
+    [VideoStatus::Error, '⚠️', 'Bunny Stream video failed. Replace the file to try again.'],
+    [VideoStatus::UploadFailed, '⚠️', 'Bunny Stream video failed. Replace the file to try again.'],
+    [VideoStatus::Finished, '👍', 'Bunny Stream video is ready to play!'],
 ]);
 
 it('renders no player or playback URLs for an asset without a stream', function () {
